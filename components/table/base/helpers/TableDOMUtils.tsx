@@ -120,8 +120,11 @@ export class TableDOMHelper {
     let nodeList = null
     const rowIndex = e.currentTarget.dataset.rowindex
     if (rowIndex !== undefined) {
-      const targetParent = this.tableBody.contains(e.currentTarget) ? this.tableBody : this.tableFooter
-      nodeList = targetParent.querySelectorAll(`tr[data-rowindex="${rowIndex}"]`)
+      const isInFooter = this.tableFooter?.contains(e.currentTarget)
+      const targetParent = isInFooter ? this.tableFooter : this.tableBody
+      if (targetParent) {
+        nodeList = targetParent.querySelectorAll(`tr[data-rowindex="${rowIndex}"]`)
+      }
     }
     return nodeList
   }

@@ -1,5 +1,5 @@
 import cx from 'classnames'
-import React, { CSSProperties, ReactNode } from 'react'
+import React, { CSSProperties, ReactNode, memo } from 'react'
 import { ArtColumn } from '../interfaces'
 import { internals } from '../internals'
 import { Colgroup } from './colgroup'
@@ -8,7 +8,15 @@ import { RenderInfo } from './interfaces'
 import { Classes } from './styles'
 import { BaseTableProps } from './table'
 
-export interface HtmlTableProps extends Required<Pick<BaseTableProps, 'getRowProps' | 'primaryKey'>> {
+// 滚动状态管理
+let getTableScrollingState: (() => boolean) | null = null
+
+// 供外部调用的API
+export function setTableScrollingStateProvider(provider: () => boolean) {
+  getTableScrollingState = provider
+}
+
+export interface HtmlTableProps extends Required<Pick<BaseTableProps, 'getRowProps' | 'primaryKey' | 'enableScrollOptimization'>> {
   tbodyHtmlTag: 'tbody' | 'tfoot'
   data: any[]
   stickyRightOffset?:number
@@ -28,10 +36,81 @@ export interface HtmlTableProps extends Required<Pick<BaseTableProps, 'getRowPro
   tbodyPosition ?: 'left' | 'center' | 'right'
 }
 
+// 创建TD级别的memo组件，实现单元格级别的避免重复渲染
+const TableCell = memo(({
+  record, rowIndex, column, colIndex, value, cellProps, cellContent,
+  hasSpan, colSpan, rowSpan, positionStyle, tbodyPosition,
+  fullFlatCount, leftFlatCount, rightFlatCount
+}: {
+  record: any
+  rowIndex: number
+  column: ArtColumn
+  colIndex: number
+  value: any
+  cellProps: any
+  cellContent: ReactNode
+  hasSpan: boolean
+  colSpan: number
+  rowSpan: number
+  positionStyle: CSSProperties
+  tbodyPosition?: string
+  fullFlatCount: number
+  leftFlatCount: number
+  rightFlatCount: number
+}) => {
+  return React.createElement(
+    'td',
+    {
+      key: colIndex,
+      ...cellProps,
+      className: cx(Classes.tableCell, cellProps.className, {
+        // class
+        [Classes.first]: colIndex === 0,
+        [Classes.last]: colIndex + colSpan === fullFlatCount,
+        [Classes.lockLeft]: colIndex < leftFlatCount || tbodyPosition === 'left',
+        [Classes.lockRight]: colIndex >= fullFlatCount - rightFlatCount,
+        [Classes.rowSpan]: rowSpan > 1
+      }),
+      ...(hasSpan ? { colSpan, rowSpan } : null),
+      style: {
+        textAlign: column.align,
+        verticalAlign: column.verticalAlign ?? 'middle',
+        ...cellProps.style,
+        ...positionStyle
+      },
+      'data-role': 'table-cell',
+      'data-rowindex': rowIndex,
+      'data-code': column.code
+    },
+    tbodyPosition === 'center' && positionStyle.position === 'sticky' ? null : cellContent
+  )
+}, (prevProps, nextProps) => {
+  // 大表格优化：快速路径检查，避免深度比较，如value是对象或数组，是会渲染的
+  if (prevProps.record === nextProps.record &&
+      prevProps.colIndex === nextProps.colIndex &&
+      prevProps.value === nextProps.value) {
+    return true
+  }
+
+  // 大表格优化：轻量级比较
+  const isSameValue = prevProps.value === nextProps.value
+  const isSameRecord = prevProps.record === nextProps.record
+  const isSameColumn = prevProps.column === nextProps.column
+  const isSamePosition = (
+    prevProps.rowIndex === nextProps.rowIndex &&
+    prevProps.colIndex === nextProps.colIndex
+  )
+
+  const isSame = isSameValue && isSameRecord && isSameColumn && isSamePosition
+
+  return isSame
+})
+
 export function HtmlTable ({
   tbodyHtmlTag,
   getRowProps,
   primaryKey,
+  enableScrollOptimization,
   stickyRightOffset,
   data,
   verticalRenderInfo: verInfo,
@@ -76,12 +155,13 @@ export function HtmlTable ({
     if (['left', 'right'].indexOf(tbodyPosition) > -1) {
       visibleColumnDescriptor.push({ type: 'blank', blankSide: 'left', width: 0, isPlacehoder: true })
     }
+    const rowKey = rowProps?.['data-row-detail-key'] ? rowProps['data-row-detail-key'] : internals.safeGetRowKey(primaryKey, record, rowIndex)
 
     return (
       <tr
         {...rowProps}
         className={rowClass}
-        key={rowProps?.['data-row-detail-key'] ? rowProps['data-row-detail-key'] : internals.safeGetRowKey(primaryKey, record, rowIndex)}
+        key={rowKey}
         data-rowindex={rowIndex}
         data-role={'table-row'}
       >
@@ -94,13 +174,13 @@ export function HtmlTable ({
               />
             )
           }
-          return renderBodyCell(record, rowIndex, descriptor.col, descriptor.colIndex)
+          return renderBodyCell(record, rowIndex, descriptor.col, descriptor.colIndex, rowKey)
         })}
       </tr>
     )
   }
 
-  function renderBodyCell (record: any, rowIndex: number, column: ArtColumn, colIndex: number) {
+  function renderBodyCell (record: any, rowIndex: number, column: ArtColumn, colIndex: number, rowKey: string) {
     if (spanManager.testSkip(rowIndex, colIndex)) {
       return null
     }
@@ -110,7 +190,20 @@ export function HtmlTable ({
 
     let cellContent: ReactNode = value
     if (column.render) {
-      cellContent = column.render(value, record, rowIndex)
+      // 检查是否启用了滚动优化且在滚动中
+      const isScrolling = enableScrollOptimization &&
+        (getTableScrollingState?.() || false)
+
+      let cellContent: ReactNode
+      if (isScrolling) {
+        // 滚动中：使用简化渲染，跳过复杂的 render 函数
+        if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+          cellContent = value || ''
+        }
+      } else {
+        // 滚动停止：使用完整渲染
+        cellContent = column.render(value, record, rowIndex)
+      }
     }
 
     let colSpan = 1
@@ -160,31 +253,27 @@ export function HtmlTable ({
       }
     }
 
-    return React.createElement(
-      'td',
-      {
-        key: colIndex,
-        ...cellProps,
-        className: cx(Classes.tableCell, cellProps.className, {
-          // class
-          [Classes.first]: colIndex === 0,
-          [Classes.last]: colIndex + colSpan === fullFlatCount,
-          [Classes.lockLeft]: colIndex < leftFlatCount || tbodyPosition === 'left',
-          [Classes.lockRight]: colIndex >= fullFlatCount - rightFlatCount,
-          [Classes.rowSpan]: rowSpan > 1
-        }),
-        ...(hasSpan ? { colSpan, rowSpan } : null),
-        style: {
-          textAlign: column.align,
-          verticalAlign: column.verticalAlign ?? 'middle',
-          ...cellProps.style,
-          ...positionStyle
-        },
-        'data-role': 'table-cell',
-        'data-rowindex': rowIndex,
-        'data-code': column.code
-      },
-      tbodyPosition === 'center' && positionStyle.position === 'sticky' ? null : cellContent
+    const cellKey = `${rowKey}-${colIndex}-${column.code || colIndex}`
+
+    return (
+      <TableCell
+        key={cellKey}
+        record={record}
+        rowIndex={rowIndex}
+        column={column}
+        colIndex={colIndex}
+        value={value}
+        cellProps={cellProps}
+        cellContent={cellContent}
+        hasSpan={hasSpan}
+        colSpan={colSpan}
+        rowSpan={rowSpan}
+        positionStyle={positionStyle}
+        tbodyPosition={tbodyPosition}
+        fullFlatCount={fullFlatCount}
+        leftFlatCount={leftFlatCount}
+        rightFlatCount={rightFlatCount}
+      />
     )
   }
 }

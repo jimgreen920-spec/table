@@ -6,14 +6,14 @@ export function getFullRenderRange(rowCount: number): VerticalRenderRange {
     topIndex: 0,
     topBlank: 0,
     bottomIndex: rowCount,
-    bottomBlank: 0,
+    bottomBlank: 0
   }
 }
 
 export function makeRowHeightManager(initRowCount: number, estimatedRowHeight: number) {
   const cache = new Array<number>(initRowCount).fill(estimatedRowHeight)
 
-  function getRenderRange(offset: number, maxRenderHeight: number, rowCount: number) {
+  function getRenderRange(offset: number, maxRenderHeight: number, rowCount: number, isFromScrollEvent = false) {
     if (cache.length !== rowCount) {
       setRowCount(rowCount)
     }
@@ -29,30 +29,30 @@ export function makeRowHeightManager(initRowCount: number, estimatedRowHeight: n
       }
     } else {
       // 表格与 viewport 相交
-      return getRenderRangeWhenInView()
+      return getRenderRangeWhenInView(isFromScrollEvent, maxRenderHeight, rowCount)
     }
 
     function getRenderRangeWhenBelowView(): VerticalRenderRange {
       const start = { topIndex: 0, topBlank: 0 }
-      const end = getEnd(0, start)
+      const end = getEnd(0, start, false, 0, rowCount)
       return { ...start, ...end }
     }
 
     function getRenderRangeWhenAboveView(): VerticalRenderRange {
       const totalSize = getEstimatedTotalSize(rowCount)
-      const start = getStart(totalSize)
-      const end = getEnd(totalSize, start)
+      const start = getStart(totalSize, false, 0, rowCount)
+      const end = getEnd(totalSize, start, false, 0, rowCount)
       return { ...start, ...end }
     }
 
-    function getRenderRangeWhenInView(): VerticalRenderRange {
-      const start = getStart(offset)
-      const end = getEnd(offset + maxRenderHeight, start)
+    function getRenderRangeWhenInView(isFromScrollEvent = false, maxRenderHeight: number, rowCount: number): VerticalRenderRange {
+      const start = getStart(offset, isFromScrollEvent, maxRenderHeight, rowCount)
+      const end = getEnd(offset + maxRenderHeight, start, isFromScrollEvent, maxRenderHeight, rowCount)
       return { ...start, ...end }
     }
 
     /** 获取虚拟滚动在 开始位置上的信息 */
-    function getStart(offset: number) {
+    function getStart(offset: number, isFromScrollEvent = false, maxRenderHeight = 0, rowCount = 0) {
       if (cache.length === 0) {
         return { topIndex: 0, topBlank: 0 }
       }
@@ -67,24 +67,35 @@ export function makeRowHeightManager(initRowCount: number, estimatedRowHeight: n
         topBlank += h
         topIndex += 1
       }
-      return overscanUpwards(topIndex, topBlank)
+      return overscanUpwards(topIndex, topBlank, isFromScrollEvent, maxRenderHeight)
     }
 
-    function overscanUpwards(topIndex: number, topBlank: number) {
+    function overscanUpwards (topIndex: number, topBlank: number, isFromScrollEvent = false, maxRenderHeight = 0) {
+      let bufferSize: number
+
+      if (isFromScrollEvent) {
+        // 快速滚动：渲染当前屏幕高度 + 1倍缓冲
+        // 确保向上滑动时有足够内容
+        bufferSize = maxRenderHeight * 1.0
+      } else {
+        // 正常滚动：适度缓冲
+        bufferSize = OVERSCAN_SIZE * 2
+      }
+
       let overscanSize = 0
       let overscanCount = 0
-      while (overscanCount < topIndex && overscanSize < OVERSCAN_SIZE) {
+      while (overscanCount < topIndex && overscanSize < bufferSize) {
         overscanCount += 1
         overscanSize += cache[topIndex - overscanCount]
       }
       return {
         topIndex: topIndex - overscanCount,
-        topBlank: topBlank - overscanSize,
+        topBlank: topBlank - overscanSize
       }
     }
 
     /** 获取虚拟滚动 在结束位置上的信息 */
-    function getEnd(endOffset: number, startInfo: Pick<VerticalRenderRange, 'topIndex' | 'topBlank'>) {
+    function getEnd (endOffset: number, startInfo: Pick<VerticalRenderRange, 'topIndex' | 'topBlank'>, isFromScrollEvent = false, maxRenderHeight = 0, rowCount = 0) {
       let bottomIndex = startInfo.topIndex
       let offset = startInfo.topBlank
       while (bottomIndex < rowCount && offset < endOffset) {
@@ -92,19 +103,30 @@ export function makeRowHeightManager(initRowCount: number, estimatedRowHeight: n
         bottomIndex += 1
       }
       const bottomBlank = getEstimatedTotalSize(rowCount) - offset
-      return overscanDownwards(bottomIndex, bottomBlank)
+      return overscanDownwards(bottomIndex, bottomBlank, isFromScrollEvent, maxRenderHeight)
     }
 
-    function overscanDownwards(bottomIndex: number, bottomBlank: number) {
+    function overscanDownwards (bottomIndex: number, bottomBlank: number, isFromScrollEvent = false, maxRenderHeight = 0) {
+      let bufferSize: number
+
+      if (isFromScrollEvent) {
+        // 拉动滚动条，会加载更多数据，首次加载只加载一屏数据
+        // 确保向下滑动时有足够内容
+        bufferSize = maxRenderHeight * 1.5
+      } else {
+        // 正常滚动：适度缓冲
+        bufferSize = OVERSCAN_SIZE * 2
+      }
+
       let overscanSize = 0
       let overscanCount = 0
-      while (overscanCount < rowCount - bottomIndex && overscanSize < OVERSCAN_SIZE) {
+      while (overscanCount < rowCount - bottomIndex && overscanSize < bufferSize) {
         overscanSize += cache[bottomIndex + overscanCount]
         overscanCount += 1
       }
       return {
         bottomIndex: bottomIndex + overscanCount,
-        bottomBlank: bottomBlank - overscanSize,
+        bottomBlank: bottomBlank - overscanSize
       }
     }
 

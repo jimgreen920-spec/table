@@ -31,7 +31,7 @@ export function sum(arr: number[]) {
 // 使用 defer 避免过早引用 window，导致在 SSR 场景下报错
 export const throttledWindowResize$ = defer(() =>
   fromEvent(window, 'resize', { passive: true }).pipe(
-    throttleTime(150, asyncScheduler, { leading: true, trailing: true }),
+    throttleTime(150, asyncScheduler, { leading: true, trailing: true })
   ),
 )
 
@@ -63,7 +63,7 @@ export const addResizeObserver = (element: HTMLElement | null, handler?: (react:
 }
 
 /** 获取默认的滚动条大小 */
-function getScrollbarSizeImpl() {
+function getScrollbarSizeImpl () {
   const scrollDiv = document.createElement('div')
 
   scrollDiv.style.position = 'absolute'
@@ -177,8 +177,9 @@ export function getTableScrollHeaderDOM (domHelper: TableDOMHelper) : HTMLDivEle
   return isStickyUIDegrade() ? domHelper.tableHeaderMain : domHelper.tableHeader
 }
 
-export function getTableScrollFooterDOM (domHelper: TableDOMHelper) : HTMLDivElement {
-  return isStickyUIDegrade() ? domHelper.tableFooterMain : domHelper.tableFooter
+export function getTableScrollFooterDOM (domHelper: TableDOMHelper) : HTMLDivElement | null {
+  const footer = isStickyUIDegrade() ? domHelper.tableFooterMain : domHelper.tableFooter
+  return footer || null
 }
 
 export const cssPolifill = (

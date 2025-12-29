@@ -11,7 +11,7 @@ import { getRichVisibleRectsStream } from './helpers/getRichVisibleRectsStream'
 import { getFullRenderRange, makeRowHeightManager } from './helpers/rowHeightManager'
 import { TableDOMHelper } from './helpers/TableDOMUtils'
 import { FastScrollManager, FastScrollCallbacks, ScrollEventData } from './helpers/FastScrollManager'
-import { HtmlTable } from './html-table'
+import { HtmlTable, setTableScrollingStateProvider } from './html-table'
 import { RenderInfo, ResolvedUseVirtual, VerticalRenderRange, VirtualEnum } from './interfaces'
 import Loading, { LoadingContentWrapperProps } from './loading'
 import {
@@ -67,6 +67,8 @@ export interface BaseTableProps {
   estimatedRowHeight?: number
   /** 性能差浏览器和处理器，性能差则启动快速滚动优化，默认为 false */
   isLowPerformance?: boolean
+  /** 滚动时是否启用简化渲染优化，默认为 true */
+  enableScrollOptimization?: boolean
 
   /** @deprecated 表格头部是否置顶，默认为 true。请使用 isStickyHeader 代替 */
   isStickyHead?: boolean
@@ -194,6 +196,7 @@ export class BaseTable extends React.Component<BaseTableProps, BaseTableState> {
     useVirtual: 'auto',
     estimatedRowHeight: 48,
     isLowPerformance: false,
+    enableScrollOptimization: true,
 
     isLoading: false,
     components: {},
@@ -234,6 +237,21 @@ export class BaseTable extends React.Component<BaseTableProps, BaseTableState> {
 
   private bottomBlankRef = React.createRef<BlankRef>()
 
+  // 快速滚动渲染帧ID（保留给低性能模式使用）
+  private renderFrameId: number | null = null
+
+  // 立即同步的滚动状态变量，避免 React 状态更新的异步问题
+  private isFromScrollEvent = false
+
+  // 数组复用优化 保持引用稳定
+  private reusableVisibleData: any[] = []
+
+  private lastSliceParams: { topIndex: number; bottomIndex: number; dataLength: number } | null = null
+
+  private clearScrollRafId: number | { rafId: number; timeoutId: number } | null = null
+
+  private currentScrollSessionId: number | null = null
+
   /** @deprecated BaseTable.getDoms() 已经过时，请勿调用 */
   getDoms () {
     console.warn('[kd-table] BaseTable.getDoms() 已经过时')
@@ -259,20 +277,48 @@ export class BaseTable extends React.Component<BaseTableProps, BaseTableState> {
     // 初始化快速滚动管理器
     const fastScrollCallbacks: FastScrollCallbacks = {
       onFastScrollStart: (renderData) => {
+        // 设置滚动状态提供者，传递当前确定的快速滚动状态
+        const currentFastScrolling = this.fastScrollManager.getIsFastScrolling()
+        setTableScrollingStateProvider(() => currentFastScrolling)
+
         this.setState({
           previousRenderData: renderData
         })
       },
       onFastScrollEnd: (scrollData: ScrollEventData) => {
+        // 先获取当前状态，然后清除提供者
+        const currentIsScrolling = this.fastScrollManager.getIsFastScrolling()
+
+
         this.setState({
           previousRenderData: undefined,
           offsetY: scrollData.offsetY,
           maxRenderHeight: scrollData.maxRenderHeight,
           maxRenderWidth: scrollData.maxRenderWidth
+        }, () => {
+          // 在 setState 回调中重置同步变量，确保在界面渲染完成后执行
+
+          // 延迟清除，确保当前渲染周期完成
+          if (typeof this.clearScrollRafId === 'number') {
+            cancelAnimationFrame(this.clearScrollRafId)
+          }
+          const scrollSessionId = Date.now()
+          this.currentScrollSessionId = scrollSessionId
+          this.clearScrollRafId = requestAnimationFrame(() => {
+            const timeoutId = setTimeout(() => {
+              if (this.currentScrollSessionId === scrollSessionId) {
+                setTableScrollingStateProvider(() => false)
+                // 在这里也需要重置 isFromScrollEvent，确保状态一致性
+                this.isFromScrollEvent = false
+              }
+            }, 0)
+            // 存储timeoutId，用于内存泄漏清理
+            ;(this.clearScrollRafId as any) = { rafId: this.clearScrollRafId, timeoutId }
+          })
         })
       },
       getCurrentRenderRange: (offsetY, maxRenderHeight, dataLength) => {
-        return this.rowHeightManager.getRenderRange(offsetY, maxRenderHeight, dataLength)
+        return this.rowHeightManager.getRenderRange(offsetY, maxRenderHeight, dataLength, this.isFromScrollEvent)
       }
     }
 
@@ -402,17 +448,21 @@ export class BaseTable extends React.Component<BaseTableProps, BaseTableState> {
   }
 
   getVerticalRenderRange (useVirtual: ResolvedUseVirtual): VerticalRenderRange {
-    const { dataSource, isLowPerformance } = this.props
+    const { dataSource, isLowPerformance, enableScrollOptimization } = this.props
     const { offsetY, maxRenderHeight, previousRenderData } = this.state
     const rowCount = dataSource.length
 
-    // 只有在启用快速滚动时才使用 FastScrollManager 的判断
-    if (isLowPerformance && this.fastScrollManager.getIsFastScrolling() && previousRenderData?.verticalRenderRange) {
+    // 检查是否处于快速滚动状态
+    const isFastScrolling = (isLowPerformance || enableScrollOptimization) && this.fastScrollManager.getIsFastScrolling()
+
+    // 快速滚动时使用缓存的渲染范围，避免重复计算
+    if (isFastScrolling && previousRenderData?.verticalRenderRange) {
       return previousRenderData.verticalRenderRange
     }
 
     if (useVirtual.vertical) {
-      return this.rowHeightManager.getRenderRange(offsetY, maxRenderHeight, rowCount)
+      // 将快速滚动状态传递给行高管理器，动态调整缓冲区大小
+      return this.rowHeightManager.getRenderRange(offsetY, maxRenderHeight, rowCount, this.isFromScrollEvent)
     } else {
       return getFullRenderRange(rowCount)
     }
@@ -440,7 +490,10 @@ export class BaseTable extends React.Component<BaseTableProps, BaseTableState> {
     // 低版本Edge浏览器下也会出现双滚动条，这里设置overflow: 'hidden'，先去掉edge的方向键控制滚动条的功能
     const virtualStyle = browserType.isIE || browserType.isEdge ? { overflow: 'hidden' } : {}
 
+    // 数据源重置时清空复用数组，避免旧数据残留
     if (dataSource.length === 0) {
+      this.reusableVisibleData.length = 0
+      this.lastSliceParams = null
       const { components, emptyContent } = this.props
       let EmptyContent = components.EmptyContent
       if (EmptyContent == null && emptyContent != null) {
@@ -464,6 +517,22 @@ export class BaseTable extends React.Component<BaseTableProps, BaseTableState> {
 
     const { topIndex, bottomBlank, topBlank, bottomIndex } = info.verticalRenderRange
 
+    // 优化：使用数组复用，保持引用稳定
+    const shouldUpdateSlice = !this.lastSliceParams ||
+      this.lastSliceParams.topIndex !== topIndex ||
+      this.lastSliceParams.bottomIndex !== bottomIndex ||
+      this.lastSliceParams.dataLength !== dataSource.length
+
+    if (shouldUpdateSlice) {
+      // 复用同一个数组，只修改内容，保持引用不变
+      this.reusableVisibleData.length = 0
+      const actualData = dataSource.slice(topIndex, bottomIndex)
+      this.reusableVisibleData.push(...actualData)
+      this.lastSliceParams = { topIndex, bottomIndex, dataLength: dataSource.length }
+    }
+
+    const visibleData = this.reusableVisibleData
+
     const renderBody = getTableRenderTemplate('body')
     if (typeof renderBody === 'function') {
       return renderBody(info, this.props, { rowProps: { onMouseEnter: this.handleRowMouseEnter, onMouseLeave: this.handleRowMouseLeave } })
@@ -480,7 +549,8 @@ export class BaseTable extends React.Component<BaseTableProps, BaseTableState> {
             tbodyHtmlTag="tbody"
             getRowProps={getRowProps}
             primaryKey={primaryKey}
-            data={dataSource.slice(topIndex, bottomIndex)} // 直接使用
+            enableScrollOptimization={this.props.enableScrollOptimization}
+            data={visibleData}
             horizontalRenderInfo={info}
             verticalRenderInfo={{
               first: 0,
@@ -499,9 +569,13 @@ export class BaseTable extends React.Component<BaseTableProps, BaseTableState> {
   }
 
   private renderTableFooter (info: RenderInfo) {
-    // console.log('render footer')
     const { footerDataSource = [], getRowProps, primaryKey, stickyBottom } = this.props
     const stickyRightOffset = this.hasScrollY ? this.getScrollBarWidth() : 0
+
+    // 优化：没有 footer 数据时不渲染
+    if (footerDataSource.length === 0) {
+      return null
+    }
 
     const renderFooter = getTableRenderTemplate('footer')
     if (typeof renderFooter === 'function') {
@@ -520,6 +594,7 @@ export class BaseTable extends React.Component<BaseTableProps, BaseTableState> {
           getRowProps={getRowProps}
           stickyRightOffset={stickyRightOffset}
           primaryKey={primaryKey}
+          enableScrollOptimization={this.props.enableScrollOptimization}
           verticalRenderInfo={{
             offset: 0,
             first: 0,
@@ -655,6 +730,7 @@ export class BaseTable extends React.Component<BaseTableProps, BaseTableState> {
     }
 
     const tableProps = getTableProps() || {}
+
     return (
       <>
         <GlobalStyleComponent direction={info.direction}/>
@@ -685,7 +761,6 @@ export class BaseTable extends React.Component<BaseTableProps, BaseTableState> {
     this.props$ = new BehaviorSubject(this.props)
     this.initSubscriptions()
     this.didMountOrUpdate()
-    // console.log('did mount end')
     const { cssVariables, enableCSSVariables, bordered } = this.props
     cssPolifill({ variables: cssVariables || {}, enableCSSVariables, bordered })
     this.props.setTableWidth?.(this.domHelper.tableBody.clientWidth)
@@ -706,11 +781,11 @@ export class BaseTable extends React.Component<BaseTableProps, BaseTableState> {
   }
 
   private didMountOrUpdate (prevProps?: Readonly<BaseTableProps>, prevState?: Readonly<BaseTableState>) {
-      this.syncHorizontalScrollFromTableBody()
-      this.updateStickyScroll()
-      this.adjustNeedRenderLock()
-      this.updateRowHeightManager()
-      this.updateScrollLeftWhenLayoutChanged(prevProps, prevState)
+    this.syncHorizontalScrollFromTableBody()
+    this.updateStickyScroll()
+    this.adjustNeedRenderLock()
+    this.updateRowHeightManager()
+    this.updateScrollLeftWhenLayoutChanged(prevProps, prevState)
   }
 
   private updateScrollLeftWhenLayoutChanged (
@@ -727,7 +802,10 @@ export class BaseTable extends React.Component<BaseTableProps, BaseTableState> {
       const prevHasFooter = prevProps.footerDataSource.length > 0
       const currentHasFooter = this.props.footerDataSource.length > 0
       if (!prevHasFooter && currentHasFooter) {
-        getTableScrollFooterDOM(this.domHelper).scrollLeft = this.domHelper.virtual.scrollLeft
+        const footerDOM = getTableScrollFooterDOM(this.domHelper)
+        if (footerDOM) {
+          footerDOM.scrollLeft = this.domHelper.virtual.scrollLeft
+        }
       }
     }
   }
@@ -752,8 +830,13 @@ export class BaseTable extends React.Component<BaseTableProps, BaseTableState> {
     this.resizeObserver = addResizeObserver(this.domHelper.artTableWrapper, handleTableWrapperResize)
 
     // 滚动同步
+    const scrollElements = [getTableScrollHeaderDOM(this.domHelper), virtual, stickyScroll]
+    const footerElement = getTableScrollFooterDOM(this.domHelper)
+    if (footerElement) {
+      scrollElements.push(footerElement)
+    }
     this.rootSubscription.add(
-      syncScrollLeft([getTableScrollHeaderDOM(this.domHelper), virtual, getTableScrollFooterDOM(this.domHelper), stickyScroll], (scrollLeft) => {
+      syncScrollLeft(scrollElements, (scrollLeft) => {
         this.syncHorizontalScroll(scrollLeft)
       })
     )
@@ -815,8 +898,9 @@ export class BaseTable extends React.Component<BaseTableProps, BaseTableState> {
           }),
           // 快速滚动检测和处理
           op.tap((sizeAndOffset) => {
-            // 只有在启用快速滚动时才使用 FastScrollManager 处理滚动事件
-            if (this.props.isLowPerformance) {
+            // 只要启用了任一优化选项就使用 FastScrollManager 处理滚动事件
+            this.isFromScrollEvent = true
+            if (this.props.isLowPerformance || this.props.enableScrollOptimization) {
               this.fastScrollManager.handleScrollEvent(
                 sizeAndOffset,
                 {
@@ -835,15 +919,30 @@ export class BaseTable extends React.Component<BaseTableProps, BaseTableState> {
           const currentRange = this.rowHeightManager.getRenderRange(
             sizeAndOffset.offsetY,
             sizeAndOffset.maxRenderHeight,
-            this.props.dataSource.length
+            this.props.dataSource.length,
+            this.isFromScrollEvent
           )
 
           // 直接更新 DOM，避免等待下次渲染
           this.topBlankRef.current?.updateHeight(currentRange.topBlank)
           this.bottomBlankRef.current?.updateHeight(currentRange.bottomBlank)
 
-          // 只有在启用快速滚动时才检查快速滚动状态
-          if (this.props.isLowPerformance && this.fastScrollManager.getIsFastScrolling()) {
+          // 节流控制：避免过于频繁的渲染
+          const offsetChange = Math.abs(sizeAndOffset.offsetY - this.state.offsetY)
+          if (offsetChange < 10) {
+            // 微小位置变化（1-4px）不触发渲染，减少渲染频率
+            return
+          }
+
+          // 只要启用了任一优化选项且处于快速滚动状态，就使用延迟渲染
+          if ((this.props.isLowPerformance || this.props.enableScrollOptimization) && this.fastScrollManager.getIsFastScrolling()) {
+            // 宽屏20列场景：减少快速滚动的渲染延迟，避免白屏
+            if (!this.renderFrameId) {
+              this.renderFrameId = requestAnimationFrame(() => {
+                this.setState(sizeAndOffset as any)
+                this.renderFrameId = null
+              })
+            }
             return
           }
 
@@ -870,7 +969,7 @@ export class BaseTable extends React.Component<BaseTableProps, BaseTableState> {
           this.offsetY = offsetY
 
           const rowCount = this.props.dataSource.length
-          const vertical = this.rowHeightManager.getRenderRange(offsetY, maxRenderHeight, rowCount)
+          const vertical = this.rowHeightManager.getRenderRange(offsetY, maxRenderHeight, rowCount, this.isFromScrollEvent)
           const { topIndex, bottomIndex } = vertical
           const blockSize = this.props.scrollLoad?.blockSize || 200
 
@@ -900,10 +999,18 @@ export class BaseTable extends React.Component<BaseTableProps, BaseTableState> {
     this.resizeObserver?.disconnect()
     this.rootSubscription.unsubscribe()
     this.resizeSubject.unsubscribe()
-    // 只有在启用快速滚动时才清理快速滚动管理器
-    if (this.props.isLowPerformance) {
+    // 清理快速滚动渲染帧
+    if (this.renderFrameId) {
+      cancelAnimationFrame(this.renderFrameId)
+    }
+    // 只要启用了任一优化选项就清理快速滚动管理器
+    if (this.props.isLowPerformance || this.props.enableScrollOptimization) {
       this.fastScrollManager.cleanup()
     }
+
+    // 清理数组复用缓存
+    this.reusableVisibleData.length = 0
+    this.lastSliceParams = null
   }
 
   /** 更新 DOM 节点的引用，方便其他方法直接操作 DOM */
