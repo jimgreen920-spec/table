@@ -87,6 +87,18 @@ export class TableDOMHelper {
     return tbody.childNodes as NodeListOf<HTMLTableRowElement>
   }
 
+  getFirstTableRow (): HTMLTableRowElement | null {
+    const tbody = this.artTable.querySelector(`.${Classes.tableBody} .${Classes.virtual} table tbody`)
+    const rows = tbody.childNodes as NodeListOf<HTMLTableRowElement>
+    return rows?.length > 0 ? rows[0] : null
+  }
+
+  getLastTableRow (): HTMLTableRowElement | null {
+    const tbody = this.artTable.querySelector(`.${Classes.tableBody} .${Classes.virtual} table tbody`)
+    const rows = tbody.childNodes as NodeListOf<HTMLTableRowElement>
+    return rows?.length > 0 ? rows[rows.length - 1] : null
+  }
+
   getTableBodyHtmlTable (): HTMLTableElement {
     return this.artTable.querySelector(`.${Classes.tableBody} .${Classes.virtual} table`)
   }

@@ -20,6 +20,8 @@ export const OVERSCAN_SIZE = 100
 
 export const AUTO_VIRTUAL_THRESHOLD = 100
 
+export const SCROLL_OVERSCAN_SIZE = 300
+
 export function sum(arr: number[]) {
   let result = 0
   arr.forEach((x) => {

@@ -3,6 +3,8 @@
  * 抽取 BaseTable 中的快速滚动相关逻辑
  */
 
+import { SCROLL_OVERSCAN_SIZE } from '../utils'
+
 export interface FastScrollConfig {
   /** 预渲染缓冲区大小，用于快速滚动判断 */
   overscanSize?: number
@@ -62,6 +64,9 @@ export class FastScrollManager {
   // 定时器句柄 - 作为私有属性管理
   private fastScrollEndTimer?: number
 
+  // 基于距离的节流相关
+  private lastScrollTop: number = 0
+
   // 配置参数
   private config: Required<FastScrollConfig>
 
@@ -110,6 +115,16 @@ export class FastScrollManager {
     dataLength: number,
     totalScrollHeight: number
   ) {
+    const currentScrollTop = sizeAndOffset.offsetY
+    const scrollDeltaY = Math.abs(currentScrollTop - this.lastScrollTop)
+
+    // 基于距离的节流：如果滚动距离未超过阈值，直接跳过
+    if (scrollDeltaY < SCROLL_OVERSCAN_SIZE) {
+      return
+    }
+
+    // 更新记录的滚动位置
+    this.lastScrollTop = currentScrollTop
     const currentTime = performance.now()
     const deltaY = Math.abs(sizeAndOffset.offsetY - this.state.lastOffsetY)
     const deltaTime = currentTime - this.state.lastScrollTime

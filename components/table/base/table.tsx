@@ -927,10 +927,13 @@ export class BaseTable extends React.Component<BaseTableProps, BaseTableState> {
           this.topBlankRef.current?.updateHeight(currentRange.topBlank)
           this.bottomBlankRef.current?.updateHeight(currentRange.bottomBlank)
 
-          // 节流控制：避免过于频繁的渲染
-          const offsetChange = Math.abs(sizeAndOffset.offsetY - this.state.offsetY)
-          if (offsetChange < 10) {
-            // 微小位置变化（1-4px）不触发渲染，减少渲染频率
+          // 计算距离底部距离和实际行高
+          const {
+            distanceToBottom
+          } = this.calculateDistanceToBottom(sizeAndOffset.offsetY, sizeAndOffset.maxRenderHeight)
+          // 当距离底部 < 300px 时才更新
+          const shouldUpdate = distanceToBottom < 300
+          if (!shouldUpdate) {
             return
           }
 
@@ -1053,6 +1056,44 @@ export class BaseTable extends React.Component<BaseTableProps, BaseTableState> {
           this.forceUpdate()
         }
       }
+    }
+  }
+
+  /** 计算距离底部距离和实际行高 */
+  private calculateDistanceToBottom (offsetY: number, maxRenderHeight: number): {
+    actualRowHeight: number
+    distanceToBottom: number
+    rowCount: number
+    firstRowHeight: number
+    lastRowHeight: number
+  } {
+    // 获取行高度：优先使用第一行，备用使用最后一行，最后使用预估高度
+    const firstRow = this.domHelper.getFirstTableRow()
+    const lastRow = this.domHelper.getLastTableRow()
+    const firstRowHeight = firstRow ? firstRow.offsetHeight : 0
+    const lastRowHeight = lastRow ? lastRow.offsetHeight : 0
+
+    // 获取总行数
+    const rowCount = lastRow ? Number(lastRow.dataset.rowindex) + 1 : 0
+
+    // 选择最合适的行高
+    let actualRowHeight = this.props.estimatedRowHeight
+    if (firstRowHeight > 0) {
+      actualRowHeight = firstRowHeight
+    } else if (lastRowHeight > 0) {
+      actualRowHeight = lastRowHeight
+    }
+
+    // 计算总高度和距离底部的距离
+    const estimatedTotalHeight = rowCount * actualRowHeight
+    const distanceToBottom = estimatedTotalHeight - offsetY - maxRenderHeight
+
+    return {
+      actualRowHeight,
+      distanceToBottom,
+      rowCount,
+      firstRowHeight,
+      lastRowHeight
     }
   }
 
