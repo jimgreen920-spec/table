@@ -1,5 +1,5 @@
 import { VerticalRenderRange } from '../interfaces'
-import { OVERSCAN_SIZE, sum } from '../utils'
+import { OVERSCAN_SIZE, sum, DISTANCE_TO_BOTTOM_THRESHOLD_IN_VIEWPORTS, DISTANCE_TO_TOP_THRESHOLD_IN_VIEWPORTS } from '../utils'
 
 export function getFullRenderRange(rowCount: number): VerticalRenderRange {
   return {
@@ -76,7 +76,7 @@ export function makeRowHeightManager(initRowCount: number, estimatedRowHeight: n
       if (isFromScrollEvent) {
         // 快速滚动：渲染当前屏幕高度 + 1倍缓冲
         // 确保向上滑动时有足够内容
-        bufferSize = maxRenderHeight * 1.0
+        bufferSize = maxRenderHeight * DISTANCE_TO_TOP_THRESHOLD_IN_VIEWPORTS
       } else {
         // 正常滚动：适度缓冲
         bufferSize = OVERSCAN_SIZE * 2
@@ -112,7 +112,7 @@ export function makeRowHeightManager(initRowCount: number, estimatedRowHeight: n
       if (isFromScrollEvent) {
         // 拉动滚动条，会加载更多数据，首次加载只加载一屏数据
         // 确保向下滑动时有足够内容
-        bufferSize = maxRenderHeight * 1.5
+        bufferSize = maxRenderHeight * DISTANCE_TO_BOTTOM_THRESHOLD_IN_VIEWPORTS
       } else {
         // 正常滚动：适度缓冲
         bufferSize = OVERSCAN_SIZE * 2
