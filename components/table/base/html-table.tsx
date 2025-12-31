@@ -8,13 +8,6 @@ import { RenderInfo } from './interfaces'
 import { Classes } from './styles'
 import { BaseTableProps } from './table'
 
-// 滚动状态管理
-let getTableScrollingState: (() => boolean) | null = null
-
-// 供外部调用的API
-export function setTableScrollingStateProvider(provider: () => boolean) {
-  getTableScrollingState = provider
-}
 
 export interface HtmlTableProps extends Required<Pick<BaseTableProps, 'getRowProps' | 'primaryKey' | 'enableScrollOptimization'>> {
   tbodyHtmlTag: 'tbody' | 'tfoot'
@@ -190,20 +183,7 @@ export function HtmlTable ({
 
     let cellContent: ReactNode = value
     if (column.render) {
-      // 检查是否启用了滚动优化且在滚动中
-      const isScrolling = enableScrollOptimization &&
-        (getTableScrollingState?.() || false)
-
-      let cellContent: ReactNode
-      if (isScrolling) {
-        // 滚动中：使用简化渲染，跳过复杂的 render 函数
-        if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
-          cellContent = value || ''
-        }
-      } else {
-        // 滚动停止：使用完整渲染
-        cellContent = column.render(value, record, rowIndex)
-      }
+      cellContent = column.render(value, record, rowIndex)
     }
 
     let colSpan = 1
