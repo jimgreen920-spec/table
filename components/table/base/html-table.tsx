@@ -8,8 +8,7 @@ import { RenderInfo } from './interfaces'
 import { Classes } from './styles'
 import { BaseTableProps } from './table'
 
-
-export interface HtmlTableProps extends Required<Pick<BaseTableProps, 'getRowProps' | 'primaryKey' | 'enableScrollOptimization'>> {
+export interface HtmlTableProps extends Required<Pick<BaseTableProps, 'getRowProps' | 'primaryKey'>> {
   tbodyHtmlTag: 'tbody' | 'tfoot'
   data: any[]
   stickyRightOffset?:number
@@ -103,7 +102,6 @@ export function HtmlTable ({
   tbodyHtmlTag,
   getRowProps,
   primaryKey,
-  enableScrollOptimization,
   stickyRightOffset,
   data,
   verticalRenderInfo: verInfo,

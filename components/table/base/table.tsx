@@ -11,7 +11,7 @@ import { getRichVisibleRectsStream } from './helpers/getRichVisibleRectsStream'
 import { getFullRenderRange, makeRowHeightManager } from './helpers/rowHeightManager'
 import { TableDOMHelper } from './helpers/TableDOMUtils'
 import { FastScrollManager, FastScrollCallbacks, ScrollEventData } from './helpers/FastScrollManager'
-import { HtmlTable, setTableScrollingStateProvider } from './html-table'
+import { HtmlTable} from './html-table'
 import { RenderInfo, ResolvedUseVirtual, VerticalRenderRange, VirtualEnum } from './interfaces'
 import Loading, { LoadingContentWrapperProps } from './loading'
 import {
@@ -33,10 +33,11 @@ import {
   getTableScrollFooterDOM,
   getTableScrollHeaderDOM,
   cssPolifill,
-  swapRTLDirection
+  swapRTLDirection,
+  SCROLL_OVERSCAN_SIZE
 } from './utils'
 
-import { console, browserType, isStickyUIDegrade } from '../utils'
+import {browserType, isStickyUIDegrade} from '../utils'
 import getTableRenderTemplate from './renderTemplates'
 import { TopBlank, BottomBlank, BlankRef } from './BlankComponent'
 
@@ -67,9 +68,6 @@ export interface BaseTableProps {
   estimatedRowHeight?: number
   /** 性能差浏览器和处理器，性能差则启动快速滚动优化，默认为 false */
   isLowPerformance?: boolean
-  /** 滚动时是否启用简化渲染优化，默认为 true */
-  enableScrollOptimization?: boolean
-
   /** @deprecated 表格头部是否置顶，默认为 true。请使用 isStickyHeader 代替 */
   isStickyHead?: boolean
   /** 表格头部是否置顶，默认为 true */
@@ -196,8 +194,6 @@ export class BaseTable extends React.Component<BaseTableProps, BaseTableState> {
     useVirtual: 'auto',
     estimatedRowHeight: 48,
     isLowPerformance: false,
-    enableScrollOptimization: true,
-
     isLoading: false,
     components: {},
     getTableProps: noop,
@@ -277,19 +273,11 @@ export class BaseTable extends React.Component<BaseTableProps, BaseTableState> {
     // 初始化快速滚动管理器
     const fastScrollCallbacks: FastScrollCallbacks = {
       onFastScrollStart: (renderData) => {
-        // 设置滚动状态提供者，传递当前确定的快速滚动状态
-        const currentFastScrolling = this.fastScrollManager.getIsFastScrolling()
-        setTableScrollingStateProvider(() => currentFastScrolling)
-
         this.setState({
           previousRenderData: renderData
         })
       },
       onFastScrollEnd: (scrollData: ScrollEventData) => {
-        // 先获取当前状态，然后清除提供者
-        const currentIsScrolling = this.fastScrollManager.getIsFastScrolling()
-
-
         this.setState({
           previousRenderData: undefined,
           offsetY: scrollData.offsetY,
@@ -307,7 +295,6 @@ export class BaseTable extends React.Component<BaseTableProps, BaseTableState> {
           this.clearScrollRafId = requestAnimationFrame(() => {
             const timeoutId = setTimeout(() => {
               if (this.currentScrollSessionId === scrollSessionId) {
-                setTableScrollingStateProvider(() => false)
                 // 在这里也需要重置 isFromScrollEvent，确保状态一致性
                 this.isFromScrollEvent = false
               }
@@ -448,12 +435,12 @@ export class BaseTable extends React.Component<BaseTableProps, BaseTableState> {
   }
 
   getVerticalRenderRange (useVirtual: ResolvedUseVirtual): VerticalRenderRange {
-    const { dataSource, isLowPerformance, enableScrollOptimization } = this.props
+    const { dataSource, isLowPerformance} = this.props
     const { offsetY, maxRenderHeight, previousRenderData } = this.state
     const rowCount = dataSource.length
 
     // 检查是否处于快速滚动状态
-    const isFastScrolling = (isLowPerformance || enableScrollOptimization) && this.fastScrollManager.getIsFastScrolling()
+    const isFastScrolling = isLowPerformance && this.fastScrollManager.getIsFastScrolling()
 
     // 快速滚动时使用缓存的渲染范围，避免重复计算
     if (isFastScrolling && previousRenderData?.verticalRenderRange) {
@@ -549,7 +536,6 @@ export class BaseTable extends React.Component<BaseTableProps, BaseTableState> {
             tbodyHtmlTag="tbody"
             getRowProps={getRowProps}
             primaryKey={primaryKey}
-            enableScrollOptimization={this.props.enableScrollOptimization}
             data={visibleData}
             horizontalRenderInfo={info}
             verticalRenderInfo={{
@@ -594,7 +580,6 @@ export class BaseTable extends React.Component<BaseTableProps, BaseTableState> {
           getRowProps={getRowProps}
           stickyRightOffset={stickyRightOffset}
           primaryKey={primaryKey}
-          enableScrollOptimization={this.props.enableScrollOptimization}
           verticalRenderInfo={{
             offset: 0,
             first: 0,
@@ -900,7 +885,7 @@ export class BaseTable extends React.Component<BaseTableProps, BaseTableState> {
           op.tap((sizeAndOffset) => {
             // 只要启用了任一优化选项就使用 FastScrollManager 处理滚动事件
             this.isFromScrollEvent = true
-            if (this.props.isLowPerformance || this.props.enableScrollOptimization) {
+            if (this.props.isLowPerformance) {
               this.fastScrollManager.handleScrollEvent(
                 sizeAndOffset,
                 {
@@ -927,18 +912,15 @@ export class BaseTable extends React.Component<BaseTableProps, BaseTableState> {
           this.topBlankRef.current?.updateHeight(currentRange.topBlank)
           this.bottomBlankRef.current?.updateHeight(currentRange.bottomBlank)
 
-          // 计算距离底部距离和实际行高
           const {
-            distanceToBottom
-          } = this.calculateDistanceToBottom(sizeAndOffset.offsetY, sizeAndOffset.maxRenderHeight)
-          // 当距离底部 < 300px 时才更新
-          const shouldUpdate = distanceToBottom < 300
-          if (!shouldUpdate) {
+            shouldTriggerUpdate
+          } = this.calculateScrollDistanceToBoundary(sizeAndOffset.offsetY, sizeAndOffset.maxRenderHeight, this.props.dataSource.length, this.props.estimatedRowHeight)
+
+          if (!shouldTriggerUpdate) {
             return
           }
-
           // 只要启用了任一优化选项且处于快速滚动状态，就使用延迟渲染
-          if ((this.props.isLowPerformance || this.props.enableScrollOptimization) && this.fastScrollManager.getIsFastScrolling()) {
+          if (this.props.isLowPerformance && this.fastScrollManager.getIsFastScrolling()) {
             // 宽屏20列场景：减少快速滚动的渲染延迟，避免白屏
             if (!this.renderFrameId) {
               this.renderFrameId = requestAnimationFrame(() => {
@@ -1007,7 +989,7 @@ export class BaseTable extends React.Component<BaseTableProps, BaseTableState> {
       cancelAnimationFrame(this.renderFrameId)
     }
     // 只要启用了任一优化选项就清理快速滚动管理器
-    if (this.props.isLowPerformance || this.props.enableScrollOptimization) {
+    if (this.props.isLowPerformance) {
       this.fastScrollManager.cleanup()
     }
 
@@ -1059,41 +1041,56 @@ export class BaseTable extends React.Component<BaseTableProps, BaseTableState> {
     }
   }
 
-  /** 计算距离底部距离和实际行高 */
-  private calculateDistanceToBottom (offsetY: number, maxRenderHeight: number): {
-    actualRowHeight: number
-    distanceToBottom: number
-    rowCount: number
-    firstRowHeight: number
-    lastRowHeight: number
+  /**
+   * 计算距离底部距离和实际行高 - 考虑滚动方向优化
+  */
+  private calculateScrollDistanceToBoundary (offsetY: number, maxRenderHeight: number, totalRowCount: number, estimatedRowHeight: number): {
+      shouldTriggerUpdate: boolean
   } {
-    // 获取行高度：优先使用第一行，备用使用最后一行，最后使用预估高度
     const firstRow = this.domHelper.getFirstTableRow()
     const lastRow = this.domHelper.getLastTableRow()
-    const firstRowHeight = firstRow ? firstRow.offsetHeight : 0
-    const lastRowHeight = lastRow ? lastRow.offsetHeight : 0
+    // 如高度自适应 ，实际每一行的行高可能不等
+    const actualRowHeight = firstRow ? firstRow.offsetHeight : estimatedRowHeight
+    const firstRowIndex = firstRow ? Number(firstRow.dataset.rowindex) : -1
+    const lastRowIndex = lastRow ? Number(lastRow.dataset.rowindex) : -1
+    // 计算滚动方向（向下还是向上）
+    const scrollDirection = offsetY - this.offsetY >= 0 ? 'down' : 'up'
 
-    // 获取总行数
-    const rowCount = lastRow ? Number(lastRow.dataset.rowindex) + 1 : 0
+    let isViewportBoundaryLoaded = false
+    let rowCount = lastRow ? Number(lastRow.dataset.rowindex) + 1 : 0
+    let distanceToBoundary = 0
 
-    // 选择最合适的行高
-    let actualRowHeight = this.props.estimatedRowHeight
-    if (firstRowHeight > 0) {
-      actualRowHeight = firstRowHeight
-    } else if (lastRowHeight > 0) {
-      actualRowHeight = lastRowHeight
+    // 向下滚动时，优先使用最后一行（更接近即将渲染的内容）
+    // 向上滚动时，优先使用第一行
+    if (scrollDirection === 'down') {
+      // 计算总高度和距离底部的距离
+      const estimatedTotalHeight = rowCount * actualRowHeight
+      distanceToBoundary = estimatedTotalHeight - offsetY - maxRenderHeight
+    } else {
+      // 向上滚动时，优先使用第一行
+      rowCount = firstRow ? Number(firstRow.dataset.rowindex) + 1 : 0
+      const estimatedTotalHeight = rowCount * actualRowHeight
+      distanceToBoundary = offsetY - estimatedTotalHeight
     }
 
-    // 计算总高度和距离底部的距离
-    const estimatedTotalHeight = rowCount * actualRowHeight
-    const distanceToBottom = estimatedTotalHeight - offsetY - maxRenderHeight
+    let shouldTriggerUpdate = false
+    let isAtTop = false
+    let isAtBottom = false
+
+    if (scrollDirection === 'down') {
+      // 向下滚动：如果在底部边界，不需要触发更新
+      isViewportBoundaryLoaded = lastRowIndex === totalRowCount - 1
+      isAtBottom = distanceToBoundary <= 0 && isViewportBoundaryLoaded
+      shouldTriggerUpdate = !isAtBottom && distanceToBoundary < SCROLL_OVERSCAN_SIZE
+    } else {
+      // 向上滚动：如果在顶部边界，不需要触发更新
+      isViewportBoundaryLoaded = firstRowIndex === 0
+      isAtTop = offsetY <= 0 && isViewportBoundaryLoaded
+      shouldTriggerUpdate = !isAtTop && distanceToBoundary < SCROLL_OVERSCAN_SIZE
+    }
 
     return {
-      actualRowHeight,
-      distanceToBottom,
-      rowCount,
-      firstRowHeight,
-      lastRowHeight
+      shouldTriggerUpdate
     }
   }
 
