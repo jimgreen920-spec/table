@@ -28,6 +28,13 @@ export interface HtmlTableProps extends Required<Pick<BaseTableProps, 'getRowPro
   tbodyPosition ?: 'left' | 'center' | 'right'
 }
 
+// 全局静态函数缓存，共享给所有 HtmlTable 实例
+interface CachedRenderFn {
+  fn: (value: any, record: any, rowIndex: number) => ReactNode
+  column: ArtColumn
+}
+const staticRenderCache = new Map<string, CachedRenderFn>()
+
 // 创建TD级别的memo组件，实现单元格级别的避免重复渲染
 const TableCell = memo(({
   record, rowIndex, column, colIndex, value, cellProps, cellContent,
@@ -50,6 +57,7 @@ const TableCell = memo(({
   leftFlatCount: number
   rightFlatCount: number
 }) => {
+  // console.log('tablecell', rowIndex, colIndex)
   return React.createElement(
     'td',
     {
@@ -109,6 +117,46 @@ export function HtmlTable ({
   tbodyPosition
 }: HtmlTableProps) {
   const { flat, horizontalRenderRange: hoz, direction } = hozInfo
+  console.log('htmltable', verInfo.limit - verInfo.offset,'limit', verInfo.limit, 'offset', verInfo.offset)
+
+  // 预先转换所有 column.render 为静态函数
+  const staticRenderFunctions = (() => {
+    const result: Record<string, (value: any, record: any, rowIndex: number) => ReactNode> = {}
+
+    hozInfo.visible.forEach((descriptor) => {
+      if (descriptor.type === 'blank') return
+
+      const column = descriptor.col
+      const columnCode = column.code || String(descriptor.colIndex)
+
+      if (staticRenderCache.has(columnCode)) {
+        // 检查缓存中的 column 是否与当前 column 相同，如果不同则重新创建
+        const cached = staticRenderCache.get(columnCode)!
+        if (cached.column === column) {
+          result[columnCode] = cached.fn
+        } else {
+          if (column.render) {
+            const staticFn = (value: any, record: any, rowIndex: number) => {
+              return column.render(value, record, rowIndex)
+            }
+            staticRenderCache.set(columnCode, { fn: staticFn, column })
+            result[columnCode] = staticFn
+          }
+        }
+        return
+      }
+
+      if (column.render) {
+        const staticFn = (value: any, record: any, rowIndex: number) => {
+          return column.render(value, record, rowIndex)
+        }
+        staticRenderCache.set(columnCode, { fn: staticFn, column })
+        result[columnCode] = staticFn
+      }
+    })
+
+    return result
+  })()
 
   const spanManager = new SpanManager()
   const fullFlatCount = flat.full.length
@@ -147,7 +195,6 @@ export function HtmlTable ({
       visibleColumnDescriptor.push({ type: 'blank', blankSide: 'left', width: 0, isPlacehoder: true })
     }
     const rowKey = rowProps?.['data-row-detail-key'] ? rowProps['data-row-detail-key'] : internals.safeGetRowKey(primaryKey, record, rowIndex)
-
     return (
       <tr
         {...rowProps}
@@ -179,10 +226,11 @@ export function HtmlTable ({
     const value = internals.safeGetValue(column, record, rowIndex)
     const cellProps = column.getCellProps?.(value, record, rowIndex) ?? {}
 
-    let cellContent: ReactNode = value
-    if (column.render) {
-      cellContent = column.render(value, record, rowIndex)
-    }
+  let cellContent: ReactNode = value
+  const columnCode = column.code || String(colIndex)
+  if (staticRenderFunctions[columnCode]) {
+    cellContent = staticRenderFunctions[columnCode](value, record, rowIndex)
+  }
 
     let colSpan = 1
     let rowSpan = 1
