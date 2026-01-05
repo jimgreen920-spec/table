@@ -128,7 +128,7 @@ function renderTableHeaderInIE (info: RenderInfo, props: BaseTableProps, extra?:
 }
 
 function renderTableBodyInIE (info: RenderInfo, props: BaseTableProps, extra?: { rowProps : React.HTMLAttributes<HTMLTableRowElement>}) {
-  const { dataSource, getRowProps, primaryKey, enableScrollOptimization } = props
+  const { dataSource, getRowProps, primaryKey} = props
 
   const { topIndex, bottomBlank, topBlank, bottomIndex } = info.verticalRenderRange
   const { flat, visible, hasLockColumn } = info
@@ -143,7 +143,6 @@ function renderTableBodyInIE (info: RenderInfo, props: BaseTableProps, extra?: {
   const commonProps = {
     getRowProps: composeRowPropsGetter(getRowProps, extra.rowProps),
     primaryKey: primaryKey,
-    enableScrollOptimization: enableScrollOptimization,
     data: dataSource.slice(topIndex, bottomIndex)
   }
 
@@ -230,7 +229,7 @@ function renderTableBodyInIE (info: RenderInfo, props: BaseTableProps, extra?: {
 }
 
 function renderTableFooterInIE (info: RenderInfo, props: BaseTableProps, extra?: { rowProps : React.HTMLAttributes<HTMLTableRowElement>, stickyRightOffset?:number}) {
-  const { footerDataSource = [], getRowProps, primaryKey, stickyBottom, enableScrollOptimization } = props
+  const { footerDataSource = [], getRowProps, primaryKey, stickyBottom} = props
   const _getRowProps = composeRowPropsGetter(getRowProps, extra.rowProps)
 
   const { flat, visible, hasLockColumn } = info
@@ -245,7 +244,6 @@ function renderTableFooterInIE (info: RenderInfo, props: BaseTableProps, extra?:
     data: footerDataSource,
     getRowProps: _getRowProps,
     primaryKey: primaryKey,
-    enableScrollOptimization: enableScrollOptimization,
     verticalRenderInfo: verticalRenderInfo
   }
 

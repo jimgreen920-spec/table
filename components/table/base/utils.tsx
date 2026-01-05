@@ -26,7 +26,7 @@ export const SCROLL_OVERSCAN_SIZE = 450
 // 滚动条距离底部的距离阈值（以窗口高度的倍数表示）
 // 当滚动条距离底部的距离小于此阈值时，触发加载更多数据
 export const DISTANCE_TO_BOTTOM_THRESHOLD_IN_VIEWPORTS = 2
-export const DISTANCE_TO_TOP_THRESHOLD_IN_VIEWPORTS = 1
+export const DISTANCE_TO_TOP_THRESHOLD_IN_VIEWPORTS = 2
 
 export function sum(arr: number[]) {
   let result = 0

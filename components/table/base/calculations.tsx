@@ -178,20 +178,21 @@ export function calculateRenderInfo (table: BaseTable): RenderInfo {
     const centerNested = columns.slice(leftNestedLockCount, columns.length - rightNestedLockCount)
     const rightNested = columns.slice(columns.length - rightNestedLockCount)
 
-    let shouldEnableHozVirtual =
+    const shouldEnableHozVirtual =
       fullFlat.length >= AUTO_VIRTUAL_THRESHOLD && fullFlat.every((col) => col.width != null)
 
     const shouldEnableVerVirtual = dataSourceProp.length >= AUTO_VIRTUAL_THRESHOLD
 
+    let realShouldEnableVerVirtual = typeof useVirtualProp === 'object' ? useVirtualProp.horizontal : useVirtualProp
     const customRenderColumnCount = fullFlat.filter((col) => col.render != null).length
     // 考虑性能 如果自定义渲染列数过多，强制启用水平虚拟滚动
-    if (customRenderColumnCount >= 20 && !shouldEnableHozVirtual) {
-      shouldEnableHozVirtual = true
+    if (customRenderColumnCount >= 20 && (realShouldEnableVerVirtual === 'auto' || !realShouldEnableVerVirtual)) {
+      realShouldEnableVerVirtual = true
     }
 
     useVirtual = {
       horizontal: resolveVirtualEnabled(
-        typeof useVirtualProp === 'object' ? useVirtualProp.horizontal : useVirtualProp,
+        realShouldEnableVerVirtual,
         shouldEnableHozVirtual
       ),
       vertical: resolveVirtualEnabled(
