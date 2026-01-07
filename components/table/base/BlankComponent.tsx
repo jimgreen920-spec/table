@@ -10,10 +10,10 @@ export interface BlankRef {
   updateHeight: (newHeight: number) => void
 }
 const TopBlankComponent = forwardRef<BlankRef, BlankProps>(({ height: heightFromProps }, ref) => {
+  const [height, setHeight] = useState(heightFromProps)
   useEffect(() => {
     setHeight(heightFromProps)
   }, [heightFromProps])
-  const [height, setHeight] = useState(heightFromProps)
   useImperativeHandle(ref, () => ({
     updateHeight: (newHeight: number) => {
       if (height !== newHeight) {

@@ -128,7 +128,12 @@ export class TableDOMHelper {
     return rowOffsetTop + tableOffsetTop
   }
 
-  getRowNodeListByEvent = (e: React.MouseEvent<HTMLTableRowElement, MouseEvent>) : HTMLElement[] => {
+  getTableTop () {
+    const tableOffsetTop = this.tableElement.offsetTop || 0
+    return tableOffsetTop
+  }
+
+  getRowNodeListByEvent = (e: React.MouseEvent<HTMLTableRowElement, MouseEvent>): HTMLElement[] => {
     let nodeList = null
     const rowIndex = e.currentTarget.dataset.rowindex
     if (rowIndex !== undefined) {
@@ -153,6 +158,6 @@ export class TableDOMHelper {
     const curRow = getParentNode(curCell, 'TR')
     const curRowSpan = parseInt(e.currentTarget.getAttribute('rowspan')) || 1
     const rows = getParentNode(curCell, 'TABLE')?.rows
-    return  Array.from(rows).slice(curRow.rowIndex,curRow.rowIndex + curRowSpan)
+    return Array.from(rows).slice(curRow.rowIndex,curRow.rowIndex + curRowSpan)
   }
 }
