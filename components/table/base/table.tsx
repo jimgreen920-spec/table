@@ -233,6 +233,12 @@ export class BaseTable extends React.Component<BaseTableProps, BaseTableState> {
 
   private bottomBlankRef = React.createRef<BlankRef>()
 
+  // 存储最新的滚动状态，确保滚动停止回调中使用的是最新值
+  private latestSizeAndOffset: any = null
+
+  // 滚动停止检测器
+  private scrollDetector: ReturnType<typeof BaseTable.prototype.checkScrollStop> | null = null
+
   // 快速滚动渲染帧ID（保留给低性能模式使用）
   private renderFrameId: number | null = null
 
@@ -283,25 +289,6 @@ export class BaseTable extends React.Component<BaseTableProps, BaseTableState> {
           offsetY: scrollData.offsetY,
           maxRenderHeight: scrollData.maxRenderHeight,
           maxRenderWidth: scrollData.maxRenderWidth
-        }, () => {
-          // 在 setState 回调中重置同步变量，确保在界面渲染完成后执行
-
-          // 延迟清除，确保当前渲染周期完成
-          if (typeof this.clearScrollRafId === 'number') {
-            cancelAnimationFrame(this.clearScrollRafId)
-          }
-          const scrollSessionId = Date.now()
-          this.currentScrollSessionId = scrollSessionId
-          this.clearScrollRafId = requestAnimationFrame(() => {
-            const timeoutId = setTimeout(() => {
-              if (this.currentScrollSessionId === scrollSessionId) {
-                // 在这里也需要重置 isFromScrollEvent，确保状态一致性
-                this.isFromScrollEvent = false
-              }
-            }, 0)
-            // 存储timeoutId，用于内存泄漏清理
-            ;(this.clearScrollRafId as any) = { rafId: this.clearScrollRafId, timeoutId }
-          })
         })
       },
       getCurrentRenderRange: (offsetY, maxRenderHeight, dataLength) => {
@@ -765,12 +752,15 @@ export class BaseTable extends React.Component<BaseTableProps, BaseTableState> {
     // console.log('did update end')
   }
 
-  private didMountOrUpdate (prevProps?: Readonly<BaseTableProps>, prevState?: Readonly<BaseTableState>) {
-    this.syncHorizontalScrollFromTableBody()
+  private didMountOrUpdate(prevProps?: Readonly<BaseTableProps>, prevState?: Readonly<BaseTableState>) {
+    const isScrolling = sessionStorage.getItem('isScrolling') === 'true'
     this.updateStickyScroll()
-    this.adjustNeedRenderLock()
-    this.updateRowHeightManager()
-    this.updateScrollLeftWhenLayoutChanged(prevProps, prevState)
+    if (!isScrolling) {
+      this.syncHorizontalScrollFromTableBody()
+      this.adjustNeedRenderLock()
+      this.updateRowHeightManager()
+      this.updateScrollLeftWhenLayoutChanged(prevProps, prevState)
+    }
   }
 
   private updateScrollLeftWhenLayoutChanged (
@@ -884,7 +874,6 @@ export class BaseTable extends React.Component<BaseTableProps, BaseTableState> {
           // 快速滚动检测和处理
           op.tap((sizeAndOffset) => {
             // 只要启用了任一优化选项就使用 FastScrollManager 处理滚动事件
-            this.isFromScrollEvent = true
             if (this.props.isLowPerformance) {
               this.fastScrollManager.handleScrollEvent(
                 sizeAndOffset,
@@ -911,7 +900,34 @@ export class BaseTable extends React.Component<BaseTableProps, BaseTableState> {
           // 直接更新 DOM，避免等待下次渲染
           this.topBlankRef.current?.updateHeight(currentRange.topBlank)
           this.bottomBlankRef.current?.updateHeight(currentRange.bottomBlank)
+          this.latestSizeAndOffset = sizeAndOffset
 
+          if (!this.scrollDetector) {
+            this.scrollDetector = this.checkScrollStop(this.domHelper.tableBody, () => {
+              sessionStorage.setItem('isScrolling', 'false')
+              if (this.latestSizeAndOffset) {
+                this.setState(this.latestSizeAndOffset as any, () => {
+                  // 延迟清除，确保当前渲染周期完成
+                  if (typeof this.clearScrollRafId === 'number') {
+                    cancelAnimationFrame(this.clearScrollRafId)
+                  }
+                  const scrollSessionId = Date.now()
+                  this.currentScrollSessionId = scrollSessionId
+                  this.clearScrollRafId = requestAnimationFrame(() => {
+                    const timeoutId = setTimeout(() => {
+                      if (this.currentScrollSessionId === scrollSessionId) {
+                        // 在这里也需要重置 isFromScrollEvent，确保状态一致性
+                        this.isFromScrollEvent = false
+                      }
+                    }, 0)
+                    // 存储timeoutId，用于内存泄漏清理
+                    ;(this.clearScrollRafId as any) = { rafId: this.clearScrollRafId, timeoutId }
+                  })
+                })
+              }
+            })
+            this.scrollDetector.start()
+          }
           const {
             shouldTriggerUpdate
           } = this.calculateScrollDistanceToBoundary(sizeAndOffset.offsetY, sizeAndOffset.maxRenderHeight, this.props.dataSource.length, this.props.estimatedRowHeight)
@@ -921,7 +937,6 @@ export class BaseTable extends React.Component<BaseTableProps, BaseTableState> {
           }
           // 只要启用了任一优化选项且处于快速滚动状态，就使用延迟渲染
           if (this.props.isLowPerformance && this.fastScrollManager.getIsFastScrolling()) {
-            // 宽屏20列场景：减少快速滚动的渲染延迟，避免白屏
             if (!this.renderFrameId) {
               this.renderFrameId = requestAnimationFrame(() => {
                 this.setState(sizeAndOffset as any)
@@ -930,8 +945,12 @@ export class BaseTable extends React.Component<BaseTableProps, BaseTableState> {
             }
             return
           }
-
-          this.setState(sizeAndOffset as any)
+          if (!this.renderFrameId) {
+            this.renderFrameId = requestAnimationFrame(() => {
+              this.setState(sizeAndOffset as any)
+              this.renderFrameId = null
+            })
+          }
         })
     )
 
@@ -993,6 +1012,11 @@ export class BaseTable extends React.Component<BaseTableProps, BaseTableState> {
       this.fastScrollManager.cleanup()
     }
 
+    // 清理 scrollDetector
+    if (this.scrollDetector) {
+      this.scrollDetector.stop()
+    }
+
     // 清理数组复用缓存
     this.reusableVisibleData.length = 0
     this.lastSliceParams = null
@@ -1049,27 +1073,17 @@ export class BaseTable extends React.Component<BaseTableProps, BaseTableState> {
   } {
     const firstRow = this.domHelper.getFirstTableRow()
     const lastRow = this.domHelper.getLastTableRow()
-    // 如高度自适应 ，实际每一行的行高可能不等
-    const actualRowHeight = firstRow ? firstRow.offsetHeight : estimatedRowHeight
     const firstRowIndex = firstRow ? Number(firstRow.dataset.rowindex) : -1
     const lastRowIndex = lastRow ? Number(lastRow.dataset.rowindex) : -1
-    // 计算滚动方向（向下还是向上）
     const scrollDirection = offsetY - this.offsetY >= 0 ? 'down' : 'up'
 
     let isViewportBoundaryLoaded = false
-    let rowCount = lastRow ? Number(lastRow.dataset.rowindex) + 1 : 0
     let distanceToBoundary = 0
-
-    // 向下滚动时，优先使用最后一行（更接近即将渲染的内容）
-    // 向上滚动时，优先使用第一行
     if (scrollDirection === 'down') {
-      // 计算总高度和距离底部的距离
-      const estimatedTotalHeight = rowCount * actualRowHeight
+      const estimatedTotalHeight = this.domHelper.tableBody.offsetHeight + this.domHelper.getTableTop()
       distanceToBoundary = estimatedTotalHeight - offsetY - maxRenderHeight
     } else {
-      // 向上滚动时，优先使用第一行
-      rowCount = firstRow ? Number(firstRow.dataset.rowindex) + 1 : 0
-      const estimatedTotalHeight = rowCount * actualRowHeight
+      const estimatedTotalHeight = this.domHelper.tableBody.offsetHeight + this.domHelper.getTableTop()
       distanceToBoundary = offsetY - estimatedTotalHeight
     }
 
@@ -1088,9 +1102,62 @@ export class BaseTable extends React.Component<BaseTableProps, BaseTableState> {
       isAtTop = offsetY <= 0 && isViewportBoundaryLoaded
       shouldTriggerUpdate = !isAtTop && distanceToBoundary < SCROLL_OVERSCAN_SIZE
     }
+    // console.log('distanceToBoundary', distanceToBoundary)
 
     return {
       shouldTriggerUpdate
+    }
+  }
+
+  /** 检测滚动是否停止的方法 */
+  private checkScrollStop = (element: HTMLElement, onStop?: () => void, idleThreshold: number = 120) => {
+    let lastScrollTop = element.scrollTop
+    let lastScrollTime = 0
+    let isScrolling = false
+    let rafId: number | null = null
+
+    const checkScroll = () => {
+      const currentScrollTop = element.scrollTop
+      if (currentScrollTop === lastScrollTop) {
+        // 检查是否超过空闲阈值
+        if (performance.now() - lastScrollTime > idleThreshold) {
+          if (isScrolling) {
+            onStop?.()
+            isScrolling = false
+          }
+        } else {
+          // 继续检查
+          rafId = requestAnimationFrame(checkScroll)
+        }
+      } else {
+        isScrolling = true
+        this.isFromScrollEvent = true
+        lastScrollTop = currentScrollTop
+        lastScrollTime = performance.now()
+        rafId = requestAnimationFrame(checkScroll)
+      }
+    }
+
+    const handleScroll = () => {
+      lastScrollTime = performance.now()
+      if (!isScrolling) {
+        isScrolling = true
+        sessionStorage.setItem('isScrolling', 'true')
+        rafId = requestAnimationFrame(checkScroll)
+      }
+    }
+
+    return {
+      isStopped: () => !isScrolling,
+      isScrolling: () => isScrolling,
+      start: () => element.addEventListener('scroll', handleScroll),
+      stop: () => {
+        element.removeEventListener('scroll', handleScroll)
+        if (rafId) {
+          cancelAnimationFrame(rafId)
+          rafId = null
+        }
+      }
     }
   }
 
