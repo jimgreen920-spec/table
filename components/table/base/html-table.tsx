@@ -32,6 +32,13 @@ interface CachedCellProps {
 }
 const staticCellPropCache = new Map<string, CachedCellProps>()
 
+function isValidReactNode (node: any): boolean {
+  if (node == null) return true
+  if (typeof node === 'string' || typeof node === 'number' || typeof node === 'boolean') return true
+  if (typeof node === 'object' && React.isValidElement(node)) return true
+  return false
+}
+
 export function HtmlTable ({
   tbodyHtmlTag,
   getRowProps,
@@ -107,19 +114,20 @@ export function HtmlTable ({
     )
   }
 
-  function renderBodyCell (record: any, rowIndex: number, column: ArtColumn, colIndex: number, rowKey: string, isScrolling: boolean) {
+  function renderBodyCell(record: any, rowIndex: number, column: ArtColumn, colIndex: number, rowKey: string, isScrolling: boolean) {
     if (spanManager.testSkip(rowIndex, colIndex)) {
       return null
     }
 
     const value = internals.safeGetValue(column, record, rowIndex)
-    let cellProps: { colSpan?: number; rowSpan?: number; className?: string; style?: CSSProperties; [key: string]: any } = {}
+    let cellProps: { colSpan?: number; rowSpan?: number; className?: string; style?: CSSProperties;[key: string]: any } = {}
     const columnCode = column.code || String(colIndex)
     // 按照列名缓存，只应用在滚动中的渲染
     const cacheKey = `$${columnCode}`
 
     let cellContent: ReactNode = value
     if (!isScrolling) {
+      // 滚动结束，标准渲染
       if (column.render) {
         cellContent = column.render(value, record, rowIndex)
       }
@@ -127,7 +135,12 @@ export function HtmlTable ({
         cellProps = column.getCellProps(value, record, rowIndex) ?? {}
       }
     } else {
-      const cached = staticCellPropCache.get(cacheKey)
+      if (!isValidReactNode(cellContent)) {
+        cellContent = ''
+      }
+    }
+
+    const cached = staticCellPropCache.get(cacheKey)
       if (cached) {
         cellProps = cached.props
       } else {
@@ -136,7 +149,6 @@ export function HtmlTable ({
           staticCellPropCache.set(cacheKey, { props: cellProps })
         }
       }
-    }
 
     let colSpan = 1
     let rowSpan = 1
